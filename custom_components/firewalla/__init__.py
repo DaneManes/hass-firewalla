@@ -225,7 +225,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Skip global/summary sensors and box-level sensors
             if unique_id in (f"{DOMAIN}_recent_alarms_summary", f"{DOMAIN}_rules_summary"):
                 continue
-            if unique_id.startswith(f"{DOMAIN}_box_online_"):
+            if unique_id.startswith(f"{DOMAIN}_box_online_") or unique_id.startswith(f"{DOMAIN}_box_external_ip_"):
                 continue
 
             # Extract the device ID suffix
@@ -239,6 +239,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 f"{DOMAIN}_ip_address_",
                 f"{DOMAIN}_group_",
                 f"{DOMAIN}_ip_reserved_",
+                f"{DOMAIN}_external_ip_",
             ):
                 if unique_id.startswith(prefix):
                     device_id = unique_id[len(prefix):]

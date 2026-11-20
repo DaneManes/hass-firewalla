@@ -25,6 +25,7 @@ from .const import (
     CONF_TRACK_DEVICES,
     CONF_USER_GROUP_ALIASES,
     ATTR_IP_ADDRESS,
+    ATTR_EXTERNAL_IP,
     ATTR_IP_RESERVED,
     ATTR_DHCP,
     ATTR_GROUP_ID,
@@ -33,6 +34,26 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _is_box_device(device: dict, boxes: list[dict]) -> bool:
+    """Check if this device represents a Firewalla box."""
+    if not isinstance(device, dict):
+        return False
+    dev_name = (device.get("name") or "").strip().lower()
+    for b in boxes:
+        if not isinstance(b, dict):
+            continue
+        box_name = (b.get("name") or "").strip().lower()
+        if box_name and dev_name == box_name:
+            return True
+        box_model = (b.get("model") or "").strip().lower()
+        if box_model and (box_model in dev_name or dev_name in box_model):
+            return True
+        if "firewalla" in dev_name:
+            return True
+    return False
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
@@ -72,6 +93,8 @@ async def async_setup_entry(
         if track_devices:
             entities.append(FirewallaIPAddressSensor(coordinator, device))
             entities.append(FirewallaGroupSensor(coordinator, device))
+            if _is_box_device(device, coordinator.data.get("boxes", [])):
+                entities.append(FirewallaDeviceExternalIPSensor(coordinator, device))
 
     # --- Section 3: Flows ---
     if enable_flows and "flows" in coordinator.data:
@@ -101,7 +124,13 @@ async def async_setup_entry(
     if enable_rules and "rules" in coordinator.data:
         entities.append(FirewallaRulesSummarySensor(coordinator))
 
-    # 6. Finally add entities to the database
+    # 6. Process Box Sensors (External IP, etc. - Always Enabled)
+    if "boxes" in coordinator.data:
+        for box in coordinator.data["boxes"]:
+            if isinstance(box, dict) and "id" in box:
+                entities.append(FirewallaBoxExternalIPSensor(coordinator, box))
+
+    # 7. Finally add entities to the database
     if entities:
         async_add_entities(entities)
         
@@ -140,8 +169,10 @@ async def async_setup_entry(
             ent_reg.async_remove(entity_entry.entity_id)
             _LOGGER.info("Removed orphaned rules entity: %s", entity_entry.entity_id)
 
-        # Cleanup Device Tracking Sensors (IP address, Group)
-        elif ("ip_address" in unique_id or "_group_" in unique_id) and not track_devices:
+        # Cleanup Device Tracking Sensors (IP address, Group, External IP)
+        elif ("ip_address" in unique_id or "_group_" in unique_id or "_external_ip_" in unique_id) and not track_devices:
+            if "box_external_ip" in unique_id:
+                continue
             ent_reg.async_remove(entity_entry.entity_id)
             _LOGGER.info("Removed orphaned device sensor entity: %s", entity_entry.entity_id)
 
@@ -207,13 +238,48 @@ class FirewallaIPAddressSensor(FirewallaBaseSensor):
         aliases = self.coordinator.config_entry.options.get(CONF_USER_GROUP_ALIASES, {})
         group_id, group_name = get_device_group_info(device, aliases)
 
+        boxes = self.coordinator.data.get("boxes", [])
+        box = boxes[0] if boxes and isinstance(boxes, list) and isinstance(boxes[0], dict) else {}
+        external_ip = box.get("publicIP") or box.get("public_ip")
+
         ip_reserved = bool(device.get("ipReserved", False))
         return {
             ATTR_IP_ADDRESS: device.get("ip"),
+            ATTR_EXTERNAL_IP: external_ip,
             ATTR_IP_RESERVED: ip_reserved,
             ATTR_DHCP: "Reserved" if ip_reserved else "DHCP",
             ATTR_GROUP_ID: group_id,
             ATTR_GROUP_NAME: group_name,
+        }
+
+
+class FirewallaDeviceExternalIPSensor(FirewallaBaseSensor):
+    """Sensor for external / public IP address on the Firewalla box client device."""
+
+    _attr_icon = "mdi:earth"
+
+    def __init__(self, coordinator, device):
+        super().__init__(coordinator, device, "External IP")
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the external / public IP address."""
+        boxes = self.coordinator.data.get("boxes", [])
+        if boxes and isinstance(boxes, list) and isinstance(boxes[0], dict):
+            return boxes[0].get("publicIP") or boxes[0].get("public_ip")
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Return extra state attributes."""
+        boxes = self.coordinator.data.get("boxes", [])
+        box = boxes[0] if boxes and isinstance(boxes, list) and isinstance(boxes[0], dict) else {}
+        return {
+            ATTR_EXTERNAL_IP: box.get("publicIP") or box.get("public_ip"),
+            "model": box.get("model"),
+            "mode": box.get("mode"),
+            "version": box.get("version"),
+            "location": box.get("location"),
         }
 
 
@@ -472,4 +538,54 @@ class FirewallaRulesSummarySensor(CoordinatorEntity, SensorEntity):
             "rules_list": processed_rules,
             "total_rules": len(processed_rules),
             "active_rules": sum(1 for r in processed_rules if r.get("active"))
+        }
+
+
+class FirewallaBoxExternalIPSensor(CoordinatorEntity, SensorEntity):
+    """Sensor for Firewalla box external / public IP address."""
+
+    _attr_icon = "mdi:earth"
+    _attr_has_entity_name = True
+
+    @property
+    def entity_registry_enabled_default(self) -> bool:
+        """Force entity to be enabled by default."""
+        return True
+
+    def __init__(self, coordinator, box):
+        super().__init__(coordinator)
+        self.box_id = box["id"]
+        self._attr_name = "External IP"
+        self._attr_unique_id = f"{DOMAIN}_box_external_ip_{self.box_id}"
+
+        subdomain = getattr(coordinator, "subdomain", "my")
+
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"box_{self.box_id}")},
+            name=f"Firewalla {box.get('model', 'Box')}",
+            manufacturer="Firewalla",
+            model=box.get("model", "Firewalla Box"),
+            configuration_url=f"https://{subdomain}.firewalla.net",
+        )
+
+    def _get_box_data(self) -> dict:
+        """Helper to find this box in coordinator data."""
+        boxes = self.coordinator.data.get("boxes", [])
+        return next((b for b in boxes if isinstance(b, dict) and b.get("id") == self.box_id), {})
+
+    @property
+    def native_value(self) -> Optional[str]:
+        """Return the external / public IP address."""
+        box = self._get_box_data()
+        return box.get("publicIP") or box.get("public_ip")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Return box network attributes."""
+        box = self._get_box_data()
+        return {
+            "model": box.get("model"),
+            "mode": box.get("mode"),
+            "version": box.get("version"),
+            "location": box.get("location"),
         }

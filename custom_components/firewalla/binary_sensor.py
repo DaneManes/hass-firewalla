@@ -17,6 +17,7 @@ from homeassistant.helpers import device_registry as dr
 from .const import (
     DOMAIN,
     ATTR_IP_ADDRESS,
+    ATTR_EXTERNAL_IP,
     ATTR_IP_RESERVED,
     ATTR_DHCP,
     ATTR_MAC_ADDRESS,
@@ -148,8 +149,13 @@ class FirewallaOnlineSensor(FirewallaBaseBinarySensor):
             except (ValueError, TypeError):
                 lastseen_attr = None
       
+        boxes = self.coordinator.data.get("boxes", [])
+        box = boxes[0] if boxes and isinstance(boxes, list) and isinstance(boxes[0], dict) else {}
+        external_ip = box.get("publicIP") or box.get("public_ip")
+
         self._attr_extra_state_attributes = {
             ATTR_IP_ADDRESS: device.get("ip"),
+            ATTR_EXTERNAL_IP: external_ip,
             ATTR_IP_RESERVED: ip_reserved,
             ATTR_DHCP: dhcp_attr,
             ATTR_MAC_ADDRESS: device.get("mac"),
@@ -195,6 +201,7 @@ class FirewallaBoxOnlineSensor(FirewallaBaseBinarySensor):
         self._attr_is_on = box.get("online", False)
         self._attr_extra_state_attributes = {
             "version": box.get("version"),
+            "public_ip": box.get("publicIP") or box.get("public_ip"),
         }
 
 

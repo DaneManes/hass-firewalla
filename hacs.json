@@ -1,9 +1,0 @@
-{
-  "name": "Firewalla",
-  "domain": "firewalla",
-  "type": "integration",
-  "iot_class": "cloud_polling",
-  "render_readme": true,
-  "documentation": "https://github.com/DaneManes/hass-firewalla",
-  "homeassistant": "2023.1.0"
-}

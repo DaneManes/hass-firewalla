@@ -14,6 +14,7 @@ from .const import (
     DOMAIN,
     ATTR_LAST_SEEN,
     ATTR_IP_ADDRESS,
+    ATTR_EXTERNAL_IP,
     ATTR_IP_RESERVED,
     ATTR_DHCP,
     ATTR_GROUP_ID,
@@ -161,9 +162,14 @@ class FirewallaDeviceTracker(CoordinatorEntity, ScannerEntity):
         ip_reserved = bool(device.get("ipReserved", False))
         dhcp_attr = "Reserved" if ip_reserved else "DHCP"
 
+        boxes = self.coordinator.data.get("boxes", [])
+        box = boxes[0] if boxes and isinstance(boxes, list) and isinstance(boxes[0], dict) else {}
+        external_ip = box.get("publicIP") or box.get("public_ip")
+
         return {
             ATTR_LAST_SEEN: lastseen_attr,
             ATTR_IP_ADDRESS: device.get("ip"),
+            ATTR_EXTERNAL_IP: external_ip,
             ATTR_IP_RESERVED: ip_reserved,
             ATTR_DHCP: dhcp_attr,
             ATTR_GROUP_ID: group_id,
