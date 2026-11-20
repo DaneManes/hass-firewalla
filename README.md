@@ -10,7 +10,7 @@ It has been tested on:
 
 ## Features
 
-- **Box & Device Monitoring:** Online connectivity binary sensors (`binary_sensor.<device>_online`), IP/MAC/DHCP/Network/Group attributes, and per-device upload/download statistics.
+- **Box & Device Monitoring:** Online connectivity binary sensors (`binary_sensor.<device>_online`), device trackers (`device_tracker.<device>`), dedicated device sensors for IP Address (`sensor.<device>_ip_address`), Group (`sensor.<device>_group`), and Reserved IP (`binary_sensor.<device>_ip_reserved`), plus rich state attributes and per-device upload/download statistics.
 - **Router Presence & Device Tracking:** Optional `device_tracker` entities with a configurable **Consider Home** grace period to prevent false "Away/Offline" flaps for battery-saving devices (e.g., iPhones/Androids).
 - **Smart Cross-Integration Device Merging:** Automatically links Firewalla entities onto existing Home Assistant devices (such as Sonos, Hue, Meross, Fire TV, etc.) via network MAC connections while preserving your Firewalla MSP friendly names for Firewalla-only devices.
 - **Automatic Registry Cleanup:** Automatically removes orphaned devices and entities that have been deleted from Firewalla MSP, and cleans up duplicate device entries when devices merge with other integrations.

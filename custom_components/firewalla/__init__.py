@@ -236,6 +236,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 f"{DOMAIN}_total_upload_",
                 f"{DOMAIN}_recent_flows_",
                 f"{DOMAIN}_online_",
+                f"{DOMAIN}_ip_address_",
+                f"{DOMAIN}_group_",
+                f"{DOMAIN}_ip_reserved_",
             ):
                 if unique_id.startswith(prefix):
                     device_id = unique_id[len(prefix):]

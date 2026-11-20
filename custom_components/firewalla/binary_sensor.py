@@ -50,6 +50,7 @@ async def async_setup_entry(
         for device in coordinator.data["devices"]:
             if isinstance(device, dict) and "id" in device:
                 entities.append(FirewallaOnlineSensor(coordinator, device))
+                entities.append(FirewallaIPReservedSensor(coordinator, device))
     
     # 2. Box Status Sensors (Always Enabled)
     if "boxes" in coordinator.data:
@@ -205,4 +206,56 @@ class FirewallaBoxOnlineSensor(FirewallaBaseBinarySensor):
         self._attr_is_on = box.get("online", False)
         self._attr_extra_state_attributes = {
             "version": box.get("version"),
+        }
+
+
+class FirewallaIPReservedSensor(FirewallaBaseBinarySensor):
+    """Binary sensor for Firewalla device IP reservation status."""
+
+    def __init__(self, coordinator, device):
+        super().__init__(coordinator)
+        self.device_id = device["id"]
+        device_name = device.get("name") or f"Firewalla Device {self.device_id}"
+        self._attr_name = f"{device_name} Reserved IP"
+        self._attr_unique_id = f"{DOMAIN}_ip_reserved_{self.device_id}"
+
+        connections = set()
+        mac = device.get("mac")
+        if mac:
+            clean_mac = mac[4:] if mac.startswith("mac:") else mac
+            connections.add((dr.CONNECTION_NETWORK_MAC, dr.format_mac(clean_mac)))
+
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self.device_id)},
+            connections=connections,
+            name=device_name,
+            manufacturer="Firewalla",
+        )
+        self._update_attributes(device)
+
+    def _get_device_data(self) -> dict:
+        """Helper to find this device in the latest coordinator data."""
+        devices = self.coordinator.data.get("devices", [])
+        return next((d for d in devices if d.get("id") == self.device_id), {})
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Update state from coordinator data."""
+        device = self._get_device_data()
+        if device:
+            self._update_attributes(device)
+            self.async_write_ha_state()
+
+    def _update_attributes(self, device):
+        if device.get("name"):
+            self._attr_name = f"{device['name']} Reserved IP"
+
+        ip_reserved = bool(device.get("ipReserved", False))
+        self._attr_is_on = ip_reserved
+        self._attr_icon = "mdi:pin" if ip_reserved else "mdi:pin-off-outline"
+
+        self._attr_extra_state_attributes = {
+            ATTR_IP_ADDRESS: device.get("ip"),
+            ATTR_IP_RESERVED: ip_reserved,
+            ATTR_DHCP: "Reserved" if ip_reserved else "DHCP",
         }

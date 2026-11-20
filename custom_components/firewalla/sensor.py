@@ -22,6 +22,12 @@ from .const import (
     CONF_ENABLE_TRAFFIC,
     CONF_ENABLE_ALARMS,
     CONF_ENABLE_RULES,
+    CONF_TRACK_DEVICES,
+    ATTR_IP_ADDRESS,
+    ATTR_IP_RESERVED,
+    ATTR_DHCP,
+    ATTR_GROUP_ID,
+    ATTR_GROUP_NAME,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +45,7 @@ async def async_setup_entry(
     enable_traffic = opts.get(CONF_ENABLE_TRAFFIC, data_src.get(CONF_ENABLE_TRAFFIC, False))
     enable_alarms = opts.get(CONF_ENABLE_ALARMS, data_src.get(CONF_ENABLE_ALARMS, False))
     enable_rules = opts.get(CONF_ENABLE_RULES, data_src.get(CONF_ENABLE_RULES, False))
+    track_devices = opts.get(CONF_TRACK_DEVICES, data_src.get(CONF_TRACK_DEVICES, False))
     
     if not coordinator or not coordinator.data:
         return
@@ -58,6 +65,11 @@ async def async_setup_entry(
                 entities.append(FirewallaTotalDownloadSensor(coordinator, device))
             if "totalUpload" in device:
                 entities.append(FirewallaTotalUploadSensor(coordinator, device))
+
+        # Device Tracking Sensors
+        if track_devices:
+            entities.append(FirewallaIPAddressSensor(coordinator, device))
+            entities.append(FirewallaGroupSensor(coordinator, device))
 
     # --- Section 3: Flows ---
     if enable_flows and "flows" in coordinator.data:
@@ -126,6 +138,11 @@ async def async_setup_entry(
             ent_reg.async_remove(entity_entry.entity_id)
             _LOGGER.info("Removed orphaned rules entity: %s", entity_entry.entity_id)
 
+        # Cleanup Device Tracking Sensors (IP address, Group)
+        elif ("ip_address" in unique_id or "_group_" in unique_id) and not track_devices:
+            ent_reg.async_remove(entity_entry.entity_id)
+            _LOGGER.info("Removed orphaned device sensor entity: %s", entity_entry.entity_id)
+
 class FirewallaBaseSensor(CoordinatorEntity, SensorEntity):
     """Base sensor to ensure entities are enabled by default."""
     
@@ -137,6 +154,7 @@ class FirewallaBaseSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator, device, suffix: str):
         super().__init__(coordinator)
         self.device_id = device["id"]
+        self._suffix = suffix
         self._attr_name = f"{device.get('name', 'Unknown')} {suffix}"
         self._attr_unique_id = f"{DOMAIN}_{suffix.lower().replace(' ', '_')}_{self.device_id}"
         
@@ -152,6 +170,108 @@ class FirewallaBaseSensor(CoordinatorEntity, SensorEntity):
             name=device.get("name", f"Firewalla Device {self.device_id}"),
             manufacturer="Firewalla",
         )
+
+    def _get_device_data(self) -> dict:
+        """Helper to find this device in the latest coordinator data."""
+        devices = self.coordinator.data.get("devices", [])
+        return next((d for d in devices if d.get("id") == self.device_id), {})
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Update name and refresh state."""
+        device = self._get_device_data()
+        if device.get("name"):
+            self._attr_name = f"{device['name']} {self._suffix}"
+        super()._handle_coordinator_update()
+
+
+class FirewallaIPAddressSensor(FirewallaBaseSensor):
+    """Sensor for Device IP Address."""
+    _attr_icon = "mdi:ip-network"
+
+    def __init__(self, coordinator, device):
+        super().__init__(coordinator, device, "IP Address")
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the device IP address."""
+        device = self._get_device_data()
+        return device.get("ip")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Return IP address state attributes."""
+        device = self._get_device_data()
+        group = device.get("group")
+        group_id = None
+        group_name = None
+        if isinstance(group, dict):
+            group_id = group.get("id")
+            group_name = group.get("name")
+        elif isinstance(group, str):
+            group_id = group
+            group_name = group
+
+        if not group_id and device.get("groupId"):
+            group_id = device.get("groupId")
+
+        ip_reserved = bool(device.get("ipReserved", False))
+        return {
+            ATTR_IP_ADDRESS: device.get("ip"),
+            ATTR_IP_RESERVED: ip_reserved,
+            ATTR_DHCP: "Reserved" if ip_reserved else "DHCP",
+            ATTR_GROUP_ID: group_id,
+            ATTR_GROUP_NAME: group_name or ("Ungrouped" if not group_id else f"Group {group_id}"),
+        }
+
+
+class FirewallaGroupSensor(FirewallaBaseSensor):
+    """Sensor for Device Group."""
+    _attr_icon = "mdi:account-group"
+
+    def __init__(self, coordinator, device):
+        super().__init__(coordinator, device, "Group")
+
+    @property
+    def native_value(self) -> str:
+        """Return the device group name."""
+        device = self._get_device_data()
+        group = device.get("group")
+        group_id = None
+        group_name = None
+        if isinstance(group, dict):
+            group_id = group.get("id")
+            group_name = group.get("name")
+        elif isinstance(group, str):
+            group_id = group
+            group_name = group
+
+        if not group_id and device.get("groupId"):
+            group_id = device.get("groupId")
+
+        return group_name or (f"Group {group_id}" if group_id else "Ungrouped")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Return group state attributes."""
+        device = self._get_device_data()
+        group = device.get("group")
+        group_id = None
+        group_name = None
+        if isinstance(group, dict):
+            group_id = group.get("id")
+            group_name = group.get("name")
+        elif isinstance(group, str):
+            group_id = group
+            group_name = group
+
+        if not group_id and device.get("groupId"):
+            group_id = device.get("groupId")
+
+        return {
+            ATTR_GROUP_ID: group_id,
+            ATTR_GROUP_NAME: group_name or ("Ungrouped" if not group_id else f"Group {group_id}"),
+        }
         
 class FirewallaTotalDownloadSensor(FirewallaBaseSensor):
     """Sensor for Total Download."""
