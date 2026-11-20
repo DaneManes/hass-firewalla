@@ -196,17 +196,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     
     @callback
-    def async_cleanup_orphaned_devices():
-        """Remove devices and entities from registry that are no longer in coordinator data."""
+    def async_sync_firewalla_devices():
+        """Ensure Firewalla devices use Firewalla MSP as the single source of truth."""
         if not coordinator.data or "devices" not in coordinator.data:
             return
 
-        # Get active device IDs and friendly names from current coordinator data
-        active_device_ids = {
-            device["id"]
-            for device in coordinator.data.get("devices", [])
-            if isinstance(device, dict) and "id" in device
-        }
         device_name_map = {
             device["id"]: device.get("name")
             for device in coordinator.data.get("devices", [])
@@ -214,86 +208,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         }
 
         dev_reg = dr.async_get(hass)
-        ent_reg = er.async_get(hass)
-
-        # 1. First, scan and prune orphaned entities from the entity registry.
-        # This handles entities that might not be associated with a device (device_id is None).
-        registered_entities = er.async_entries_for_config_entry(ent_reg, entry.entry_id)
-        for entity_entry in registered_entities:
-            unique_id = entity_entry.unique_id
-            
-            # Skip global/summary sensors and box-level sensors
-            if unique_id in (f"{DOMAIN}_recent_alarms_summary", f"{DOMAIN}_rules_summary"):
-                continue
-            if unique_id.startswith(f"{DOMAIN}_box_online_") or unique_id.startswith(f"{DOMAIN}_box_external_ip_"):
-                continue
-
-            # Extract the device ID suffix
-            device_id = None
-            for prefix in (
-                f"{DOMAIN}_tracker_",
-                f"{DOMAIN}_total_download_",
-                f"{DOMAIN}_total_upload_",
-                f"{DOMAIN}_recent_flows_",
-                f"{DOMAIN}_online_",
-                f"{DOMAIN}_ip_address_",
-                f"{DOMAIN}_group_",
-                f"{DOMAIN}_ip_reserved_",
-                f"{DOMAIN}_external_ip_",
-            ):
-                if unique_id.startswith(prefix):
-                    device_id = unique_id[len(prefix):]
-                    break
-
-            if device_id and device_id not in active_device_ids:
-                _LOGGER.info(
-                    "Removing orphaned Firewalla entity: %s (Device ID: %s)",
-                    entity_entry.entity_id,
-                    device_id,
-                )
-                ent_reg.async_remove(entity_entry.entity_id)
-
-        # 2. Next, scan and prune orphaned devices from the device registry.
         registered_devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
-        for device_entry in registered_devices:
-            for identifier in device_entry.identifiers:
-                if identifier[0] == DOMAIN:
-                    firewalla_device_id = identifier[1]
-                    # Skip Box/Hub devices
-                    if firewalla_device_id.startswith("box_") or firewalla_device_id == "firewalla_hub":
-                        continue
-
-                    if firewalla_device_id not in active_device_ids:
-                        _LOGGER.info(
-                            "Cleaning up orphaned Firewalla device: %s (%s)",
-                            device_entry.name,
-                            firewalla_device_id,
-                        )
-                        dev_reg.async_remove_device(device_entry.id)
-
-        # 3. Clean up legacy duplicate device entries that are now merged via connections,
-        # and restore Firewalla friendly names for Firewalla-only devices whose names were
-        # previously overwritten with MAC addresses by ScannerEntity.
-        all_devices = [
-            d if not isinstance(d, str) else dev_reg.async_get(d)
-            for d in dev_reg.devices
-        ]
-        mac_to_device = {}
-        for d in all_devices:
-            if d is None:
-                continue
-            for conn in d.connections:
-                if conn[0] == dr.CONNECTION_NETWORK_MAC:
-                    mac = conn[1]
-                    if mac not in mac_to_device:
-                        mac_to_device[mac] = d
-                    else:
-                        # Prefer mapping to the device that has identifiers from other integrations (non-Firewalla)
-                        existing_d = mac_to_device[mac]
-                        existing_is_firewalla_only = all(ident[0] == DOMAIN for ident in existing_d.identifiers)
-                        current_is_firewalla_only = all(ident[0] == DOMAIN for ident in d.identifiers)
-                        if existing_is_firewalla_only and not current_is_firewalla_only:
-                            mac_to_device[mac] = d
 
         for device_entry in list(registered_devices):
             for identifier in device_entry.identifiers:
@@ -302,38 +217,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     if firewalla_device_id.startswith("box_") or firewalla_device_id == "firewalla_hub":
                         continue
 
-                    # If this device registry entry only belongs to Firewalla, check if we should merge it
                     is_firewalla_only = all(ident[0] == DOMAIN for ident in device_entry.identifiers)
                     if is_firewalla_only:
-                        formatted_mac = dr.format_mac(firewalla_device_id)
-                        if formatted_mac in mac_to_device:
-                            target_device = mac_to_device[formatted_mac]
-                            if target_device.id != device_entry.id:
-                                _LOGGER.info(
-                                    "Removing duplicate Firewalla device entry %s (%s) in favor of merged device %s",
-                                    device_entry.name,
-                                    device_entry.id,
-                                    target_device.name,
-                                )
-                                dev_reg.async_remove_device(device_entry.id)
-                                continue
+                        # Remove legacy MAC connections so other integrations cannot hijack/merge Firewalla devices
+                        if device_entry.connections:
+                            try:
+                                dev_reg.async_update_device(device_entry.id, new_connections=set())
+                            except Exception as err:
+                                _LOGGER.debug("Could not clear connections on %s: %s", device_entry.id, err)
 
-                        # Sync the friendly name from Firewalla MSP if it differs (e.g. stuck on MAC address)
+                        # Sync the friendly name from Firewalla MSP if it differs
                         friendly_name = device_name_map.get(firewalla_device_id)
                         if friendly_name and device_entry.name != friendly_name:
                             _LOGGER.info(
-                                "Restoring Firewalla friendly name for device %s: '%s' -> '%s'",
+                                "Syncing Firewalla friendly name for device %s: '%s' -> '%s'",
                                 firewalla_device_id,
                                 device_entry.name,
                                 friendly_name,
                             )
                             dev_reg.async_update_device(device_entry.id, name=friendly_name)
 
-    # Clean up once on startup
-    async_cleanup_orphaned_devices()
+    # Sync once on startup
+    async_sync_firewalla_devices()
 
-    # Clean up on future coordinator updates
-    entry.async_on_unload(coordinator.async_add_listener(async_cleanup_orphaned_devices))
+    # Sync on future coordinator updates
+    entry.async_on_unload(coordinator.async_add_listener(async_sync_firewalla_devices))
 
     entry.async_on_unload(entry.add_update_listener(async_update_options))
     

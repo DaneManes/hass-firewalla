@@ -191,15 +191,8 @@ class FirewallaBaseSensor(CoordinatorEntity, SensorEntity):
         self._attr_name = f"{device.get('name', 'Unknown')} {suffix}"
         self._attr_unique_id = f"{DOMAIN}_{suffix.lower().replace(' ', '_')}_{self.device_id}"
         
-        connections = set()
-        mac = device.get("mac")
-        if mac:
-            clean_mac = mac[4:] if mac.startswith("mac:") else mac
-            connections.add((dr.CONNECTION_NETWORK_MAC, dr.format_mac(clean_mac)))
-
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self.device_id)},
-            connections=connections,
             name=device.get("name", f"Firewalla Device {self.device_id}"),
             manufacturer="Firewalla",
         )

@@ -72,13 +72,8 @@ class FirewallaDeviceTracker(CoordinatorEntity, ScannerEntity):
         device_name = device.get("name") or f"Firewalla Device {self.device_id}"
         self._attr_name = device_name
         
-        connections = set()
-        if self._mac:
-            connections.add((dr.CONNECTION_NETWORK_MAC, dr.format_mac(self._mac)))
-
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self.device_id)},
-            connections=connections,
             name=device_name,
             manufacturer="Firewalla",
         )
@@ -136,8 +131,8 @@ class FirewallaDeviceTracker(CoordinatorEntity, ScannerEntity):
 
     @property
     def mac_address(self) -> str | None:
-        """Return the pre-stored MAC address."""
-        return self._mac
+        """Return None so ScannerEntity does not merge into other integrations by MAC."""
+        return None
 
     @property
     def extra_state_attributes(self) -> dict:
