@@ -248,6 +248,26 @@ class FirewallaApiClient:
                     # Ensure networkId is set
                     if "networkId" not in device:
                         device["networkId"] = "default"
+
+                    # Ensure IP address is set
+                    if "ip" not in device:
+                        device["ip"] = None
+
+                    # Ensure IP reserved status is set
+                    device["ipReserved"] = bool(device.get("ipReserved", False))
+
+                    # Ensure group identifier and details are properly captured
+                    group = device.get("group")
+                    if isinstance(group, dict):
+                        device["groupId"] = group.get("id")
+                        device["group_id"] = group.get("id")
+                    elif isinstance(group, str):
+                        device["groupId"] = group
+                        device["group_id"] = group
+                        device["group"] = {"id": group, "name": group}
+                    else:
+                        device["groupId"] = None
+                        device["group_id"] = None
                 
                     processed_devices.append(device)
         

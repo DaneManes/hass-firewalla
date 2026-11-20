@@ -350,8 +350,10 @@ class FirewallaRulesSummarySensor(CoordinatorEntity, SensorEntity):
             
             # Map the Group ID to its Name (found inside the device object)
             group_info = d.get("group")
-            if group_info and group_info.get("id"):
+            if isinstance(group_info, dict) and group_info.get("id"):
                 name_map[str(group_info["id"])] = group_info.get("name")
+            elif d.get("groupId") and d.get("group_name"):
+                name_map[str(d["groupId"])] = d.get("group_name")
 
         processed_rules = []
         for rule in raw_rules:

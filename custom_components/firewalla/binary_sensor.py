@@ -17,15 +17,17 @@ from homeassistant.helpers import device_registry as dr
 from .const import (
     DOMAIN,
     ATTR_IP_ADDRESS,
+    ATTR_IP_RESERVED,
     ATTR_DHCP,
     ATTR_MAC_ADDRESS,
     ATTR_NETWORK_ID,
+    ATTR_GROUP_ID,
     ATTR_GROUP_NAME,
     ATTR_LAST_SEEN,
     CONF_TRACK_DEVICES,
     CONF_CONSIDER_HOME,
     DEFAULT_CONSIDER_HOME,
-    )
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,14 +125,29 @@ class FirewallaOnlineSensor(FirewallaBaseBinarySensor):
                     
         self._attr_is_on = online
         
-        # Pulling the group name logic from sensor.py
-        msp_group = device.get("group", {}).get("name", "Ungrouped")
-        
-        # Pulling the network name logic from sensor.py
-        network_name = device.get("network", {}).get("name", "No name")
+        # Extract group details safely
+        group = device.get("group")
+        group_id = None
+        group_name = None
+        if isinstance(group, dict):
+            group_id = group.get("id")
+            group_name = group.get("name")
+        elif isinstance(group, str):
+            group_id = group
+            group_name = group
 
-        # Get DHCP reservation type
-        dhcp_attr = "Reserved" if device.get("ipReserved") else "DHCP"
+        if not group_id and device.get("groupId"):
+            group_id = device.get("groupId")
+
+        msp_group = group_name or ("Ungrouped" if not group_id else f"Group {group_id}")
+        
+        # Pulling the network name logic safely
+        network = device.get("network")
+        network_name = network.get("name", "No name") if isinstance(network, dict) else (network or "No name")
+
+        # Get DHCP reservation status
+        ip_reserved = bool(device.get("ipReserved", False))
+        dhcp_attr = "Reserved" if ip_reserved else "DHCP"
         
         # Return a timezone-aware UTC datetime
         lastseen_attr = None
@@ -143,11 +160,13 @@ class FirewallaOnlineSensor(FirewallaBaseBinarySensor):
       
         self._attr_extra_state_attributes = {
             ATTR_IP_ADDRESS: device.get("ip"),
+            ATTR_IP_RESERVED: ip_reserved,
             ATTR_DHCP: dhcp_attr,
             ATTR_MAC_ADDRESS: device.get("mac"),
             ATTR_NETWORK_ID: network_name,
-            ATTR_GROUP_NAME: msp_group,  # Combined data point
-            ATTR_LAST_SEEN: lastseen_attr
+            ATTR_GROUP_ID: group_id,
+            ATTR_GROUP_NAME: msp_group,
+            ATTR_LAST_SEEN: lastseen_attr,
         }
 
 
