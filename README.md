@@ -10,7 +10,7 @@ It has been tested on:
 
 ## Features
 
-- **Box & Device Monitoring:** Online connectivity binary sensors (`binary_sensor.<device>_online`), device trackers (`device_tracker.<device>`), dedicated device sensors for IP Address (`sensor.<device>_ip_address`), Group (`sensor.<device>_group`), and Reserved IP (`binary_sensor.<device>_ip_reserved`), plus rich state attributes and per-device upload/download statistics.
+- **Box & Device Monitoring:** Firewalla Box External/Public IP address sensor (`sensor.<box>_external_ip`), Box online connectivity binary sensor (`binary_sensor.<box>_online`), device trackers (`device_tracker.<device>`), dedicated device sensors for IP Address (`sensor.<device>_ip_address`), Group (`sensor.<device>_group`), and Reserved IP (`binary_sensor.<device>_ip_reserved`), plus rich state attributes and per-device upload/download statistics.
 - **Router Presence & Device Tracking:** Optional `device_tracker` entities with a configurable **Consider Home** grace period to prevent false "Away/Offline" flaps for battery-saving devices (e.g., iPhones/Androids).
 - **Smart Cross-Integration Device Merging:** Automatically links Firewalla entities onto existing Home Assistant devices (such as Sonos, Hue, Meross, Fire TV, etc.) via network MAC connections while preserving your Firewalla MSP friendly names for Firewalla-only devices.
 - **Automatic Registry Cleanup:** Automatically removes orphaned devices and entities that have been deleted from Firewalla MSP, and cleans up duplicate device entries when devices merge with other integrations.
@@ -139,8 +139,15 @@ content: >-
 
 ## Firewalla MSP API Notes & Troubleshooting
 
-### MSP Group Names
-Firewalla does not always return a human-readable group name for devices assigned to a "User" group in Firewalla MSP (the API currently returns internal numeric/UUID group identifiers for user groups). Standard device groups return their configured group name as expected.
+### MSP Group Names & User Group Aliasing
+Firewalla does not return human-readable group names for devices assigned to a "User" group in Firewalla MSP (the API returns internal UUID group identifiers for user groups). 
+
+Starting with **v1.0.5**, you can easily assign friendly names to these GUID groups:
+1. Go to **Settings > Devices & Services > Firewalla > Configure**.
+2. Select **User Group Aliases**.
+3. The integration will automatically list all detected User Group GUIDs alongside sample devices currently assigned to them.
+4. Enter your desired friendly name (e.g. `Dad`, `Kids`, `Guest`) and click **Submit**.
+5. All device sensors, group attributes, and firewall rule summaries will instantly reflect your friendly names! These aliases are persisted in Home Assistant's configuration storage and survive all integration updates.
 
 ### Troubleshooting API Connectivity
 

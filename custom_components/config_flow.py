@@ -32,6 +32,8 @@ from .const import (
     CONF_BOX_ICON,
     DEFAULT_BOX_ICON,
     BOX_ICON_OPTIONS,
+    CONF_USER_GROUP_ALIASES,
+    UUID_PATTERN,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -142,7 +144,14 @@ class FirewallaOptionsFlowHandler(config_entries.OptionsFlow):
         self.options = dict(config_entry.options)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
-        """Options Step 1: Toggles."""
+        """Show options menu."""
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["general", "user_groups", "counts"],
+        )
+
+    async def async_step_general(self, user_input: dict[str, Any] | None = None):
+        """Options: General settings & feature toggles."""
         if user_input is not None:
             self.options.update(user_input)
             
@@ -152,11 +161,10 @@ class FirewallaOptionsFlowHandler(config_entries.OptionsFlow):
             return self.async_create_entry(title="", data=self.options)
             
         def get_val(key, default=False):
-            # Fallback chain: Current Options -> Original Install Data -> Global Default
             return self._config_entry.options.get(key, self._config_entry.data.get(key, default))
 
         return self.async_show_form(
-            step_id="init",
+            step_id="general",
             data_schema=vol.Schema({
                 vol.Required(CONF_BOX_ICON, default=get_val(CONF_BOX_ICON, DEFAULT_BOX_ICON)): vol.In(BOX_ICON_OPTIONS),
                 vol.Required(CONF_SCAN_INTERVAL, default=get_val(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)): int,
@@ -169,8 +177,81 @@ class FirewallaOptionsFlowHandler(config_entries.OptionsFlow):
             }),
         )
 
+    async def async_step_user_groups(self, user_input: dict[str, Any] | None = None):
+        """Options: Map Firewalla User GUID groups to friendly names."""
+        # Detect all GUID groups and gather sample devices
+        guid_devices: dict[str, list[str]] = {}
+        coordinator = getattr(getattr(self._config_entry, "runtime_data", None), "coordinator", None)
+        
+        if coordinator and coordinator.data:
+            for d in coordinator.data.get("devices", []):
+                if not isinstance(d, dict):
+                    continue
+                group = d.get("group")
+                g_name = group.get("name") if isinstance(group, dict) else (group if isinstance(group, str) else None)
+                g_id = group.get("id") if isinstance(group, dict) else d.get("groupId")
+
+                matched_guid = None
+                if g_name and UUID_PATTERN.match(str(g_name).strip()):
+                    matched_guid = str(g_name).strip()
+                elif g_id and UUID_PATTERN.match(str(g_id).strip()):
+                    matched_guid = str(g_id).strip()
+
+                if matched_guid:
+                    dev_name = d.get("name") or d.get("ip") or d.get("id")
+                    guid_devices.setdefault(matched_guid, []).append(str(dev_name))
+
+        # Include previously saved aliases
+        saved_aliases = dict(self.options.get(CONF_USER_GROUP_ALIASES, {}))
+        for g in saved_aliases:
+            if g not in guid_devices:
+                guid_devices[g] = []
+
+        if user_input is not None:
+            updated_aliases = dict(saved_aliases)
+            for guid in guid_devices:
+                val = str(user_input.get(guid, "")).strip()
+                if val:
+                    updated_aliases[guid] = val
+                elif guid in updated_aliases:
+                    del updated_aliases[guid]
+
+            # Process manual GUID addition if provided
+            manual_guid = str(user_input.get("manual_guid", "")).strip()
+            manual_name = str(user_input.get("manual_name", "")).strip()
+            if manual_guid and manual_name:
+                updated_aliases[manual_guid] = manual_name
+
+            self.options[CONF_USER_GROUP_ALIASES] = updated_aliases
+            return self.async_create_entry(title="", data=self.options)
+
+        # Build schema and descriptions
+        fields = {}
+        bullet_points = []
+        for guid, devs in guid_devices.items():
+            if devs:
+                sample_str = ", ".join(devs[:3])
+                if len(devs) > 3:
+                    sample_str += f" (+{len(devs) - 3} more)"
+                bullet_points.append(f"• `{guid}` — Sample devices: {sample_str}")
+            else:
+                bullet_points.append(f"• `{guid}` — (Previously mapped / no active devices)")
+
+            fields[vol.Optional(guid, default=saved_aliases.get(guid, ""))] = str
+
+        fields[vol.Optional("manual_guid", default="")] = str
+        fields[vol.Optional("manual_name", default="")] = str
+
+        guid_list_text = "\n".join(bullet_points) if bullet_points else "No active user groups detected yet."
+
+        return self.async_show_form(
+            step_id="user_groups",
+            data_schema=vol.Schema(fields),
+            description_placeholders={"guid_list": guid_list_text},
+        )
+
     async def async_step_counts(self, user_input: dict[str, Any] | None = None):
-        """Options Step 2: Limits."""
+        """Options: Limits for flows and alarms."""
         if user_input is not None:
             self.options.update(user_input)
             return self.async_create_entry(title="", data=self.options)
@@ -185,5 +266,11 @@ class FirewallaOptionsFlowHandler(config_entries.OptionsFlow):
         
         if self.options.get(CONF_ENABLE_ALARMS):
             fields[vol.Optional(CONF_ALARM_COUNT, default=get_count_val(CONF_ALARM_COUNT, DEFAULT_ALARM_COUNT))] = cv.positive_int
+
+        if not fields:
+            # If neither flows nor alarms are enabled, allow configuring limits anyway
+            fields[vol.Optional(CONF_ALARM_COUNT, default=get_count_val(CONF_ALARM_COUNT, DEFAULT_ALARM_COUNT))] = cv.positive_int
+            fields[vol.Optional(CONF_FLOW_COUNT, default=get_count_val(CONF_FLOW_COUNT, DEFAULT_FLOW_COUNT))] = cv.positive_int
+            fields[vol.Optional(CONF_TOTAL_FLOW_COUNT, default=get_count_val(CONF_TOTAL_FLOW_COUNT, DEFAULT_TOTAL_FLOW_COUNT))] = cv.positive_int
 
         return self.async_show_form(step_id="counts", data_schema=vol.Schema(fields))

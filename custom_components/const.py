@@ -19,6 +19,7 @@ CONF_ENABLE_TRAFFIC: Final = "enable_traffic"
 CONF_TRACK_DEVICES: Final = "track_devices"
 CONF_CONSIDER_HOME: Final = "consider_home"
 CONF_BOX_ICON: Final = "box_icon"
+CONF_USER_GROUP_ALIASES: Final = "user_group_aliases"
 
 # Default values
 DEFAULT_SUBDOMAIN: Final = "api"
@@ -65,4 +66,43 @@ ATTR_DOWNLOAD: Final = "download"
 ATTR_BLOCKED_COUNT: Final = "blocked_count"
 ATTR_ALARM_ID: Final = "alarm_id"
 ATTR_RULE_ID: Final = "rule_id"
+
+import re
+
+UUID_PATTERN: Final = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def get_device_group_info(
+    device: dict,
+    aliases: dict[str, str] | None = None,
+) -> tuple[str | None, str]:
+    """Extract (group_id, friendly_group_name) for a device with alias resolution."""
+    group = device.get("group")
+    group_id = None
+    group_name = None
+    if isinstance(group, dict):
+        group_id = group.get("id")
+        group_name = group.get("name")
+    elif isinstance(group, str):
+        group_id = group
+        group_name = group
+
+    if not group_id and device.get("groupId"):
+        group_id = device.get("groupId")
+
+    aliases = aliases or {}
+
+    # Check alias by group_id or group_name
+    resolved_name = None
+    if group_id and str(group_id) in aliases and str(aliases[str(group_id)]).strip():
+        resolved_name = str(aliases[str(group_id)]).strip()
+    elif group_name and str(group_name) in aliases and str(aliases[str(group_name)]).strip():
+        resolved_name = str(aliases[str(group_name)]).strip()
+
+    if not resolved_name:
+        resolved_name = group_name or (f"Group {group_id}" if group_id else "Ungrouped")
+
+    return group_id, resolved_name
 

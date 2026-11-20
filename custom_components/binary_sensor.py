@@ -27,6 +27,8 @@ from .const import (
     CONF_TRACK_DEVICES,
     CONF_CONSIDER_HOME,
     DEFAULT_CONSIDER_HOME,
+    CONF_USER_GROUP_ALIASES,
+    get_device_group_info,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -126,21 +128,8 @@ class FirewallaOnlineSensor(FirewallaBaseBinarySensor):
                     
         self._attr_is_on = online
         
-        # Extract group details safely
-        group = device.get("group")
-        group_id = None
-        group_name = None
-        if isinstance(group, dict):
-            group_id = group.get("id")
-            group_name = group.get("name")
-        elif isinstance(group, str):
-            group_id = group
-            group_name = group
-
-        if not group_id and device.get("groupId"):
-            group_id = device.get("groupId")
-
-        msp_group = group_name or ("Ungrouped" if not group_id else f"Group {group_id}")
+        aliases = self.coordinator.config_entry.options.get(CONF_USER_GROUP_ALIASES, {})
+        group_id, msp_group = get_device_group_info(device, aliases)
         
         # Pulling the network name logic safely
         network = device.get("network")

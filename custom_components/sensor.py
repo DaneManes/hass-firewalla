@@ -23,11 +23,13 @@ from .const import (
     CONF_ENABLE_ALARMS,
     CONF_ENABLE_RULES,
     CONF_TRACK_DEVICES,
+    CONF_USER_GROUP_ALIASES,
     ATTR_IP_ADDRESS,
     ATTR_IP_RESERVED,
     ATTR_DHCP,
     ATTR_GROUP_ID,
     ATTR_GROUP_NAME,
+    get_device_group_info,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -202,18 +204,8 @@ class FirewallaIPAddressSensor(FirewallaBaseSensor):
     def extra_state_attributes(self) -> dict:
         """Return IP address state attributes."""
         device = self._get_device_data()
-        group = device.get("group")
-        group_id = None
-        group_name = None
-        if isinstance(group, dict):
-            group_id = group.get("id")
-            group_name = group.get("name")
-        elif isinstance(group, str):
-            group_id = group
-            group_name = group
-
-        if not group_id and device.get("groupId"):
-            group_id = device.get("groupId")
+        aliases = self.coordinator.config_entry.options.get(CONF_USER_GROUP_ALIASES, {})
+        group_id, group_name = get_device_group_info(device, aliases)
 
         ip_reserved = bool(device.get("ipReserved", False))
         return {
@@ -221,7 +213,7 @@ class FirewallaIPAddressSensor(FirewallaBaseSensor):
             ATTR_IP_RESERVED: ip_reserved,
             ATTR_DHCP: "Reserved" if ip_reserved else "DHCP",
             ATTR_GROUP_ID: group_id,
-            ATTR_GROUP_NAME: group_name or ("Ungrouped" if not group_id else f"Group {group_id}"),
+            ATTR_GROUP_NAME: group_name,
         }
 
 
@@ -236,41 +228,20 @@ class FirewallaGroupSensor(FirewallaBaseSensor):
     def native_value(self) -> str:
         """Return the device group name."""
         device = self._get_device_data()
-        group = device.get("group")
-        group_id = None
-        group_name = None
-        if isinstance(group, dict):
-            group_id = group.get("id")
-            group_name = group.get("name")
-        elif isinstance(group, str):
-            group_id = group
-            group_name = group
-
-        if not group_id and device.get("groupId"):
-            group_id = device.get("groupId")
-
-        return group_name or (f"Group {group_id}" if group_id else "Ungrouped")
+        aliases = self.coordinator.config_entry.options.get(CONF_USER_GROUP_ALIASES, {})
+        _, group_name = get_device_group_info(device, aliases)
+        return group_name
 
     @property
     def extra_state_attributes(self) -> dict:
         """Return group state attributes."""
         device = self._get_device_data()
-        group = device.get("group")
-        group_id = None
-        group_name = None
-        if isinstance(group, dict):
-            group_id = group.get("id")
-            group_name = group.get("name")
-        elif isinstance(group, str):
-            group_id = group
-            group_name = group
-
-        if not group_id and device.get("groupId"):
-            group_id = device.get("groupId")
+        aliases = self.coordinator.config_entry.options.get(CONF_USER_GROUP_ALIASES, {})
+        group_id, group_name = get_device_group_info(device, aliases)
 
         return {
             ATTR_GROUP_ID: group_id,
-            ATTR_GROUP_NAME: group_name or ("Ungrouped" if not group_id else f"Group {group_id}"),
+            ATTR_GROUP_NAME: group_name,
         }
         
 class FirewallaTotalDownloadSensor(FirewallaBaseSensor):
@@ -459,6 +430,7 @@ class FirewallaRulesSummarySensor(CoordinatorEntity, SensorEntity):
         devices_data = self.coordinator.data.get("devices", [])
         
         # 1. Build Lookup Maps from the devices list
+        aliases = self.coordinator.config_entry.options.get(CONF_USER_GROUP_ALIASES, {})
         name_map = {}
         for d in devices_data:
             d_id = d.get("id")
@@ -468,12 +440,10 @@ class FirewallaRulesSummarySensor(CoordinatorEntity, SensorEntity):
             if d_id:
                 name_map[str(d_id)] = d_name
             
-            # Map the Group ID to its Name (found inside the device object)
-            group_info = d.get("group")
-            if isinstance(group_info, dict) and group_info.get("id"):
-                name_map[str(group_info["id"])] = group_info.get("name")
-            elif d.get("groupId") and d.get("group_name"):
-                name_map[str(d["groupId"])] = d.get("group_name")
+            # Map the Group ID to its Name (with user aliases)
+            group_id, group_name = get_device_group_info(d, aliases)
+            if group_id:
+                name_map[str(group_id)] = group_name
 
         processed_rules = []
         for rule in raw_rules:
