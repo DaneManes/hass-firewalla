@@ -34,6 +34,7 @@ from .const import (
     BOX_ICON_OPTIONS,
     CONF_USER_GROUP_ALIASES,
     UUID_PATTERN,
+    CONF_ENABLE_DEBUG_LOGGING,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ class FirewallaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Optional(CONF_ENABLE_TRAFFIC, default=False): bool,
                     vol.Optional(CONF_TRACK_DEVICES, default=False): bool,
                     vol.Required(CONF_CONSIDER_HOME, default=DEFAULT_CONSIDER_HOME): int,
+                    vol.Optional(CONF_ENABLE_DEBUG_LOGGING, default=False): bool,
                 }
             ),
             errors=errors,
@@ -174,6 +176,7 @@ class FirewallaOptionsFlowHandler(config_entries.OptionsFlow):
                 vol.Optional(CONF_ENABLE_RULES, default=get_val(CONF_ENABLE_RULES)): bool,
                 vol.Optional(CONF_TRACK_DEVICES, default=get_val(CONF_TRACK_DEVICES)): bool,
                 vol.Required(CONF_CONSIDER_HOME, default=get_val(CONF_CONSIDER_HOME, DEFAULT_CONSIDER_HOME)): int,
+                vol.Optional(CONF_ENABLE_DEBUG_LOGGING, default=get_val(CONF_ENABLE_DEBUG_LOGGING)): bool,
             }),
         )
 

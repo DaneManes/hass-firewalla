@@ -33,6 +33,7 @@ from .const import (
     DEFAULT_TOTAL_FLOW_COUNT,
     CONF_BOX_ICON,
     DEFAULT_BOX_ICON,
+    CONF_ENABLE_DEBUG_LOGGING,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -100,40 +101,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             devices = await client.get_devices()
             
             # --- DEBUGGING DUMP LOGIC ---
-            try:
-                # Find 3000AX-DANE
-                dane_device = next((d for d in devices if isinstance(d, dict) and d.get("name") == "3000AX-DANE"), None)
-                if dane_device:
-                    from datetime import datetime
-                    now_str = datetime.now().isoformat()
-                    dane_online = dane_device.get("online")
-                    dane_last_seen = dane_device.get("lastSeen")
-                    dane_ip = dane_device.get("ip")
-                    
-                    # Log details to a persistent file in the HA config directory
-                    log_path = hass.config.path("firewalla_presence_debug.log")
-                    
-                    def write_log_file():
-                        with open(log_path, "a", encoding="utf-8") as lf:
-                            lf.write(
-                                f"[{now_str}] 3000AX-DANE check: online={dane_online}, "
-                                f"lastSeen={dane_last_seen}, ip={dane_ip}, raw={json.dumps(dane_device)}\n"
-                            )
-                    await hass.async_add_executor_job(write_log_file)
-                    
-                    # If the state changed, dump the full payload
-                    last_dane_online = getattr(async_update_data, "last_dane_online", None)
-                    if last_dane_online is not None and dane_online != last_dane_online:
-                        dump_path = hass.config.path(f"firewalla_devices_dump_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
-                        def write_dump_file():
-                            with open(dump_path, "w", encoding="utf-8") as df:
-                                json.dump(devices, df, indent=2)
-                        await hass.async_add_executor_job(write_dump_file)
-                        _LOGGER.info("Dumped raw Firewalla API devices payload to %s due to state change", dump_path)
-                    
-                    async_update_data.last_dane_online = dane_online
-            except Exception as debug_err:
-                _LOGGER.error("Error in Firewalla presence debugging logic: %s", debug_err)
+            if is_enabled(CONF_ENABLE_DEBUG_LOGGING):
+                try:
+                    # Find 3000AX-DANE
+                    dane_device = next((d for d in devices if isinstance(d, dict) and d.get("name") == "3000AX-DANE"), None)
+                    if dane_device:
+                        from datetime import datetime
+                        now_str = datetime.now().isoformat()
+                        dane_online = dane_device.get("online")
+                        dane_last_seen = dane_device.get("lastSeen")
+                        dane_ip = dane_device.get("ip")
+                        
+                        # Log details to a persistent file in the HA config directory
+                        log_path = hass.config.path("firewalla_presence_debug.log")
+                        
+                        def write_log_file():
+                            with open(log_path, "a", encoding="utf-8") as lf:
+                                lf.write(
+                                    f"[{now_str}] 3000AX-DANE check: online={dane_online}, "
+                                    f"lastSeen={dane_last_seen}, ip={dane_ip}, raw={json.dumps(dane_device)}\n"
+                                )
+                        await hass.async_add_executor_job(write_log_file)
+                        
+                        # If the state changed, dump the full payload
+                        last_dane_online = getattr(async_update_data, "last_dane_online", None)
+                        if last_dane_online is not None and dane_online != last_dane_online:
+                            dump_path = hass.config.path(f"firewalla_devices_dump_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+                            def write_dump_file():
+                                with open(dump_path, "w", encoding="utf-8") as df:
+                                    json.dump(devices, df, indent=2)
+                            await hass.async_add_executor_job(write_dump_file)
+                            _LOGGER.info("Dumped raw Firewalla API devices payload to %s due to state change", dump_path)
+                        
+                        async_update_data.last_dane_online = dane_online
+                except Exception as debug_err:
+                    _LOGGER.error("Error in Firewalla presence debugging logic: %s", debug_err)
             # -----------------------------
 
             boxes = await client.get_boxes()

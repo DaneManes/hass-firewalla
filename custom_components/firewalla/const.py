@@ -20,6 +20,7 @@ CONF_TRACK_DEVICES: Final = "track_devices"
 CONF_CONSIDER_HOME: Final = "consider_home"
 CONF_BOX_ICON: Final = "box_icon"
 CONF_USER_GROUP_ALIASES: Final = "user_group_aliases"
+CONF_ENABLE_DEBUG_LOGGING: Final = "enable_debug_logging"
 
 # Default values
 DEFAULT_SUBDOMAIN: Final = "api"

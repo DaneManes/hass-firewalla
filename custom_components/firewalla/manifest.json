@@ -3,7 +3,8 @@
   "name": "Firewalla",
   "config_flow": true,
   "documentation": "https://github.com/DaneManes/hass-firewalla",
+  "issue_tracker": "https://github.com/DaneManes/hass-firewalla/issues",
   "iot_class": "cloud_polling",
   "codeowners": ["@DaneManes"],
-  "version": "1.0.7"
+  "version": "1.0.8"
 }
