@@ -26,10 +26,19 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     coordinator = entry.runtime_data.coordinator
+    client = entry.runtime_data.client
 
     # Build the report using the official redaction utility
     return {
         "config_entry": async_redact_data(entry.as_dict(), TO_REDACT),
+        "rate_limit_status": {
+            **client.rate_limit_diagnostics,
+            "active_poll_interval_seconds": (
+                int(coordinator.update_interval.total_seconds())
+                if coordinator.update_interval
+                else None
+            ),
+        },
         "coord_data_summary": {
             "boxes": len(coordinator.data.get("boxes", [])),
             "devices": len(coordinator.data.get("devices", [])),

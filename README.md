@@ -51,7 +51,7 @@ It has been tested on:
 | **MSP Subdomain** | `my` | Your unique Firewalla MSP subdomain (the part before `.firewalla.net`, e.g., `yourdomain` for `https://yourdomain.firewalla.net`). |
 | **API Token** | *(Required)* | Personal Access Token generated in **Firewalla MSP > Account Settings > Create New Token**. |
 | **Firewalla Box Model (Logo)** | `Firewalla Purple` | Select your Firewalla hardware model (`Purple`, `Gold SE`, `Gold`, `Gold Pro`, `Blue`, `Blue Plus`, or `Red`) to set the integration brand icon. |
-| **Scan Interval (seconds)** | `180` | Polling interval in seconds (`10`–`3600`). |
+| **Scan Interval (seconds)** | `300` | Polling interval in seconds (recommended `120`–`300`+ to stay within Firewalla MSP daily token quotas). |
 | **Consider Home (seconds)** | `180` | Grace period (`0`–`1800`s) after `lastSeen` before marking a device offline/away when Firewalla reports it inactive. |
 | **Create Tracker Entities for Devices** | `Disabled` | Creates `device_tracker`, online `binary_sensor`, and traffic `sensor` entities for every device in Firewalla MSP. |
 | **Import Network Flow Data** | `Disabled` | Enables fetching recent network flows and creating per-device recent flow sensors. |
@@ -148,6 +148,19 @@ Starting with **v1.0.5**, you can easily assign friendly names to these GUID gro
 3. The integration will automatically list all detected User Group GUIDs alongside sample devices currently assigned to them.
 4. Enter your desired friendly name (e.g. `Dad`, `Kids`, `Guest`) and click **Submit**.
 5. All device sensors, group attributes, and firewall rule summaries will instantly reflect your friendly names! These aliases are persisted in Home Assistant's configuration storage and survive all integration updates.
+
+### MSP Rate Limits & Automatic HTTP 429 Backoff
+
+Firewalla MSP enforces per-token API rate limits (typically ~100 requests per 5-minute burst and ~3,000 requests per 24-hour window). Each poll cycle fetches `devices` and `boxes` (2 calls), plus 1 additional call for each enabled optional endpoint (`alarms`, `rules`, `flows`):
+- **3 endpoints @ 60s:** `4,320 req/day` (exceeds daily quota)
+- **3 endpoints @ 120s:** `2,160 req/day` (within daily quota)
+- **3 endpoints @ 300s (default):** `864 req/day`
+
+Starting with **v1.0.9**, the integration automatically respects Firewalla MSP rate-limit headers:
+- Parses `Retry-After`, `X-RateLimit-Reset`, and `X-RateLimit-Remaining` (using the MSP `Date` header to avoid clock-skew issues, with exponential backoff fallback if headers are absent).
+- Immediately halts remaining calls in the active cycle and enforces a shared in-memory pre-flight gate so neither coordinator polls, manual refreshes, nor Home Assistant `ConfigEntryNotReady` setup retries send network traffic to Firewalla during an active cooldown.
+- Dynamically defers the `DataUpdateCoordinator` schedule until the reset timestamp while preserving last-known entity states, then automatically restores your configured `scan_interval` once the quota resets.
+- Proactively arms the cooldown if a `200 OK` response reports `X-RateLimit-Remaining: 0`, and exposes live rate-limit telemetry under **Settings > Devices & Services > Firewalla > Download diagnostics**.
 
 ### Troubleshooting API Connectivity
 

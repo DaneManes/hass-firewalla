@@ -9,7 +9,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.config_validation as cv
 from homeassistant.const import CONF_SCAN_INTERVAL
 
-from .api import FirewallaApiClient
+from .api import FirewallaApiClient, FirewallaRateLimitError
 from .const import (
     DOMAIN, 
     CONF_API_TOKEN, 
@@ -75,6 +75,9 @@ class FirewallaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     return await self._async_create_firewalla_entry()
                 
                 errors["base"] = "auth"
+            except FirewallaRateLimitError as rl_err:
+                _LOGGER.warning("Rate limited during Firewalla authentication: %s", rl_err)
+                errors["base"] = "rate_limited"
             except Exception as ex:
                 _LOGGER.error("Error during authentication: %s", ex)
                 errors["base"] = "auth"

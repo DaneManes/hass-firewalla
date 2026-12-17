@@ -29,7 +29,8 @@
       }
     },
     "error": {
-      "auth": "Authentication failed. Please check your subdomain and API token."
+      "auth": "Authentication failed. Please check your subdomain and API token.",
+      "rate_limited": "Firewalla MSP API rate limit exceeded (HTTP 429). Please wait for the rate-limit window to reset before retrying."
     },
     "abort": {
       "already_configured": "This Firewalla instance is already configured."

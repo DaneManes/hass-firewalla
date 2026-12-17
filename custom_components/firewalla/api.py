@@ -1,12 +1,14 @@
 """Firewalla API Client."""
-import logging
-import aiohttp
 import asyncio
-import async_timeout
-from datetime import datetime
-from typing import List, Dict, Any, Optional, Union
-import json
-import ssl
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
+import logging
+import math
+import time
+from typing import Any, Dict, List, Optional, Union
+
+import aiohttp
 
 from .const import (
     DEFAULT_TIMEOUT,
@@ -17,9 +19,86 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Bounds for HTTP 429 backoff durations (in seconds)
+MIN_RATE_LIMIT_BACKOFF = 5
+MAX_RATE_LIMIT_BACKOFF = 86400  # 24 hours
+DEFAULT_RATE_LIMIT_BACKOFF = 60
+RATE_LIMIT_BUFFER_SECONDS = 3
+
+# Shared in-memory rate-limit state keyed by (base_url, hashed_token_prefix)
+# so ConfigEntryNotReady retries and reloads preserve active 429 cooldowns
+# without storing raw API tokens or hammering the MSP endpoint.
+_RATE_LIMIT_STATE: Dict[str, Dict[str, Any]] = {}
+
+
+class FirewallaRateLimitError(Exception):
+    """Raised when the Firewalla MSP API enforces HTTP 429 rate limiting."""
+
+    def __init__(
+        self,
+        retry_after: int,
+        reset_at: float,
+        endpoint: str = "",
+        from_cache: bool = False,
+    ) -> None:
+        self.retry_after = max(1, int(retry_after))
+        self.reset_at = reset_at
+        self.reset_iso = (
+            datetime.fromtimestamp(reset_at, tz=timezone.utc)
+            .astimezone()
+            .isoformat(timespec="seconds")
+        )
+        self.endpoint = endpoint
+        self.from_cache = from_cache
+        super().__init__(
+            f"Firewalla MSP API rate-limited; retry after {self.retry_after}s "
+            f"(resets at {self.reset_iso})"
+        )
+
+
+def _parse_http_date_or_seconds(
+    raw_value: Optional[str], reference_epoch: float
+) -> Optional[float]:
+    """Parse an RFC 9110 Retry-After value (delta-seconds or HTTP-date)."""
+    if not raw_value:
+        return None
+    val = raw_value.strip()
+    try:
+        seconds = float(val)
+        if math.isfinite(seconds):
+            return max(0.0, seconds)
+    except ValueError:
+        pass
+
+    try:
+        dt = parsedate_to_datetime(val)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, dt.timestamp() - reference_epoch)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _parse_ratelimit_reset_delta(
+    raw_value: Optional[str], reference_epoch: float
+) -> Optional[float]:
+    """Parse x-ratelimit-reset (Unix epoch seconds or delta seconds) into wait seconds."""
+    if not raw_value:
+        return None
+    try:
+        val = float(raw_value.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(val) or val <= 0:
+        return None
+    # Values > 1e9 are Unix epoch timestamps (e.g. 1797528815); smaller values are delta seconds
+    if val > 1_000_000_000:
+        return max(0.0, val - reference_epoch)
+    return val
+
 
 class FirewallaApiClient:
-    """Firewalla API client."""
+    """Firewalla API client with HTTP 429 Retry-After backoff tracking."""
 
     def __init__(
         self,
@@ -31,7 +110,7 @@ class FirewallaApiClient:
         self._session = session
         self._api_token = api_token
         self._subdomain = subdomain
-        
+
         # Use the correct URL format based on the API documentation
         if subdomain:
             self._base_url = f"https://{subdomain}.firewalla.net/v2"
@@ -39,19 +118,160 @@ class FirewallaApiClient:
         else:
             self._base_url = DEFAULT_API_URL
             _LOGGER.debug("Using default API URL: %s", self._base_url)
-            
+
+        token_fingerprint = hashlib.sha256(
+            (api_token or "").encode("utf-8")
+        ).hexdigest()[:16]
+        self._rate_limit_key = f"{self._base_url}|{token_fingerprint}"
+        _RATE_LIMIT_STATE.setdefault(
+            self._rate_limit_key,
+            {
+                "blocked_until_mono": 0.0,
+                "blocked_until_epoch": 0.0,
+                "consecutive_429": 0,
+                "last_remaining": None,
+                "last_limit": None,
+                "last_reset_epoch": None,
+                "last_retry_after": None,
+                "last_429_at": None,
+            },
+        )
+
         _LOGGER.debug("Initialized Firewalla API client with token authentication")
+
+    @property
+    def _rl_state(self) -> Dict[str, Any]:
+        """Return the shared rate-limit tracking dict for this base URL + token."""
+        return _RATE_LIMIT_STATE[self._rate_limit_key]
+
+    @property
+    def is_rate_limited(self) -> bool:
+        """Return True if an active 429 Retry-After cooldown window is in effect."""
+        return time.monotonic() < self._rl_state["blocked_until_mono"]
+
+    @property
+    def rate_limit_remaining_seconds(self) -> int:
+        """Return remaining backoff seconds (0 if not currently rate-limited)."""
+        remaining = self._rl_state["blocked_until_mono"] - time.monotonic()
+        return max(0, int(math.ceil(remaining))) if remaining > 0 else 0
+
+    @property
+    def rate_limit_diagnostics(self) -> Dict[str, Any]:
+        """Return non-sensitive rate-limit telemetry for Home Assistant diagnostics."""
+        state = self._rl_state
+        active = self.is_rate_limited
+        reset_epoch = state["blocked_until_epoch"] if active else state["last_reset_epoch"]
+        reset_iso = (
+            datetime.fromtimestamp(reset_epoch, tz=timezone.utc)
+            .astimezone()
+            .isoformat(timespec="seconds")
+            if reset_epoch
+            else None
+        )
+        return {
+            "is_rate_limited": active,
+            "retry_after_remaining_seconds": self.rate_limit_remaining_seconds,
+            "reset_at": reset_iso,
+            "consecutive_429_count": state["consecutive_429"],
+            "last_ratelimit_remaining": state["last_remaining"],
+            "last_ratelimit_limit": state["last_limit"],
+            "last_retry_after_header": state["last_retry_after"],
+            "last_429_at": state["last_429_at"],
+        }
 
     @property
     def _headers(self) -> Dict[str, str]:
         """Get the headers for API requests."""
         headers = {"Content-Type": "application/json"}
-        
+
         # Add authorization header with token
         if self._api_token:
             headers["Authorization"] = f"Token {self._api_token}"
-            
+
         return headers
+
+    def _record_rate_limit_headers(
+        self, response: aiohttp.ClientResponse
+    ) -> tuple[Optional[float], Optional[float], float]:
+        """Inspect response headers for Retry-After and X-RateLimit-* metadata.
+
+        Returns (retry_after_delta, reset_delta, server_reference_epoch).
+        """
+        state = self._rl_state
+        now_epoch = time.time()
+
+        # Prefer server Date header as reference clock to avoid host clock skew
+        server_epoch = now_epoch
+        date_hdr = response.headers.get("Date")
+        if date_hdr:
+            try:
+                dt = parsedate_to_datetime(date_hdr)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                server_epoch = dt.timestamp()
+            except (TypeError, ValueError, OverflowError):
+                server_epoch = now_epoch
+
+        rem_hdr = response.headers.get("X-RateLimit-Remaining")
+        if rem_hdr is not None:
+            try:
+                state["last_remaining"] = int(rem_hdr.strip())
+            except ValueError:
+                pass
+
+        lim_hdr = response.headers.get("X-RateLimit-Limit")
+        if lim_hdr is not None:
+            try:
+                state["last_limit"] = int(lim_hdr.strip())
+            except ValueError:
+                pass
+
+        retry_after_raw = response.headers.get("Retry-After")
+        retry_after_delta = _parse_http_date_or_seconds(retry_after_raw, server_epoch)
+        if retry_after_delta is not None:
+            state["last_retry_after"] = int(math.ceil(retry_after_delta))
+
+        reset_raw = response.headers.get("X-RateLimit-Reset")
+        reset_delta = _parse_ratelimit_reset_delta(reset_raw, server_epoch)
+        if reset_delta is not None:
+            state["last_reset_epoch"] = now_epoch + reset_delta
+
+        return retry_after_delta, reset_delta, server_epoch
+
+    def _activate_backoff(
+        self,
+        wait_seconds: float,
+        endpoint: str,
+        reason: str,
+    ) -> FirewallaRateLimitError:
+        """Set active backoff window and build a FirewallaRateLimitError."""
+        state = self._rl_state
+        clamped_wait = max(
+            MIN_RATE_LIMIT_BACKOFF,
+            min(MAX_RATE_LIMIT_BACKOFF, int(math.ceil(wait_seconds))),
+        )
+        now_mono = time.monotonic()
+        now_epoch = time.time()
+
+        state["blocked_until_mono"] = now_mono + clamped_wait
+        state["blocked_until_epoch"] = now_epoch + clamped_wait
+
+        err = FirewallaRateLimitError(
+            retry_after=clamped_wait,
+            reset_at=state["blocked_until_epoch"],
+            endpoint=endpoint,
+            from_cache=False,
+        )
+        _LOGGER.warning(
+            "Firewalla MSP API %s on '%s'; backing off for %ss until %s "
+            "(x-ratelimit-remaining=%s)",
+            reason,
+            endpoint,
+            err.retry_after,
+            err.reset_iso,
+            state["last_remaining"],
+        )
+        return err
 
     async def authenticate(self) -> bool:
         """Verify authentication with the Firewalla API."""
@@ -60,69 +280,143 @@ class FirewallaApiClient:
         if result is not None:
             _LOGGER.info("Authentication successful with boxes endpoint")
             return True
-            
+
         _LOGGER.error("Failed to authenticate with Firewalla API")
         return False
 
     async def _api_request(
-        self, 
-        method: str, 
-        endpoint: str, 
+        self,
+        method: str,
+        endpoint: str,
         params: Optional[Dict[str, Any]] = None,
     ) -> Union[Dict[str, Any], List[Dict[str, Any]], None]:
-        """Make an API request."""
+        """Make an API request while honoring active HTTP 429 Retry-After windows."""
+        state = self._rl_state
+        if self.is_rate_limited:
+            remaining = self.rate_limit_remaining_seconds
+            err = FirewallaRateLimitError(
+                retry_after=remaining,
+                reset_at=state["blocked_until_epoch"],
+                endpoint=endpoint,
+                from_cache=True,
+            )
+            _LOGGER.debug(
+                "Skipping %s %s/%s: Firewalla rate-limit backoff active for %ss (until %s)",
+                method,
+                self._base_url,
+                endpoint,
+                err.retry_after,
+                err.reset_iso,
+            )
+            raise err
+
         url = f"{self._base_url}/{endpoint}"
         _LOGGER.debug("%s request to %s", method, url)
-        
-        # Updated SSL context to error out on API certifcate errors
+
         try:
-            async with async_timeout.timeout(DEFAULT_TIMEOUT):
-                # Make the request with SSL context
+            async with asyncio.timeout(DEFAULT_TIMEOUT):
                 response = await self._session.request(
-                    method, 
-                    url, 
-                    headers=self._headers, 
-                    params=params
+                    method,
+                    url,
+                    headers=self._headers,
+                    params=params,
                 )
-                
+
+                retry_after_delta, reset_delta, _ = self._record_rate_limit_headers(
+                    response
+                )
+
                 # Check if we got HTML instead of JSON
                 content_type = response.headers.get("Content-Type", "")
-                if "text/html" in content_type:
+                if "text/html" in content_type and response.status != 429:
                     response_text = await response.text()
                     if "<html" in response_text:
-                        _LOGGER.error("Received HTML response instead of JSON. URL: %s", url)
+                        _LOGGER.error(
+                            "Received HTML response instead of JSON. URL: %s", url
+                        )
                         return None
-            
+
+                # Handle 429 Too Many Requests with Retry-After / X-RateLimit-Reset
+                if response.status == 429:
+                    await response.read()
+                    state["consecutive_429"] += 1
+                    state["last_429_at"] = (
+                        datetime.now(timezone.utc)
+                        .astimezone()
+                        .isoformat(timespec="seconds")
+                    )
+
+                    candidates = [
+                        d
+                        for d in (retry_after_delta, reset_delta)
+                        if d is not None and d > 0
+                    ]
+                    if candidates:
+                        wait_seconds = max(candidates) + RATE_LIMIT_BUFFER_SECONDS
+                    else:
+                        # Exponential backoff fallback if headers are omitted
+                        exp = min(state["consecutive_429"] - 1, 6)
+                        wait_seconds = min(
+                            3600, DEFAULT_RATE_LIMIT_BACKOFF * (2**exp)
+                        )
+
+                    raise self._activate_backoff(
+                        wait_seconds=wait_seconds,
+                        endpoint=endpoint,
+                        reason="rate limit (HTTP 429)",
+                    )
+
                 # Handle 401 Unauthorized errors
                 if response.status == 401:
                     response_text = await response.text()
-                    _LOGGER.error("Unauthorized error from Firewalla API: %s", response_text)
+                    _LOGGER.error(
+                        "Unauthorized error from Firewalla API: %s", response_text
+                    )
                     return None
-            
+
                 if response.status != 200:
                     response_text = await response.text()
                     _LOGGER.error(
-                        "Error from Firewalla API: %s %s", 
-                        response.status, 
-                        response_text
+                        "Error from Firewalla API: %s %s",
+                        response.status,
+                        response_text,
                     )
                     return None
-                
+
+                # Request succeeded — clear 429 streak
+                state["consecutive_429"] = 0
+                if state["blocked_until_mono"] > 0:
+                    state["blocked_until_mono"] = 0.0
+                    state["blocked_until_epoch"] = 0.0
+
+                # Proactively honor quota exhaustion if this 200 OK consumed the final unit
+                if (
+                    state["last_remaining"] == 0
+                    and reset_delta is not None
+                    and reset_delta > MIN_RATE_LIMIT_BACKOFF
+                ):
+                    self._activate_backoff(
+                        wait_seconds=reset_delta + RATE_LIMIT_BUFFER_SECONDS,
+                        endpoint=endpoint,
+                        reason="quota exhausted (x-ratelimit-remaining=0)",
+                    )
+
                 try:
                     result = await response.json()
                     _LOGGER.debug("API request successful")
-                    
+
                     # Handle different response formats
                     if isinstance(result, dict) and "data" in result:
-                        # Some endpoints return data in a "data" field
                         return result["data"]
-                    
+
                     return result
                 except aiohttp.ContentTypeError:
                     response_text = await response.text()
                     _LOGGER.error("Invalid JSON response: %s", response_text)
                     return None
-                
+
+        except FirewallaRateLimitError:
+            raise
         except asyncio.TimeoutError:
             _LOGGER.error("Request to %s timed out", url)
             return None
@@ -202,6 +496,8 @@ class FirewallaApiClient:
             _LOGGER.debug("Retrieved a total of %s boxes", len(processed_boxes))
             return processed_boxes
             
+        except FirewallaRateLimitError:
+            raise
         except Exception as exc:
             _LOGGER.error("Error getting boxes: %s", exc)
             return []
@@ -294,6 +590,8 @@ class FirewallaApiClient:
             _LOGGER.debug("Retrieved a total of %s devices", len(processed_devices))
             return processed_devices
             
+        except FirewallaRateLimitError:
+            raise
         except Exception as exc:
             _LOGGER.error("Error getting devices: %s", exc)
             return []
@@ -340,6 +638,8 @@ class FirewallaApiClient:
             _LOGGER.debug("Retrieved a total of %s rules", len(processed_rules))
             return processed_rules
             
+        except FirewallaRateLimitError:
+            raise
         except Exception as exc:
             _LOGGER.warning("Error getting rules (endpoint may not be available): %s", exc)
             return []
@@ -379,6 +679,8 @@ class FirewallaApiClient:
         
             return processed_alarms
             
+        except FirewallaRateLimitError:
+            raise
         except Exception as exc:
             _LOGGER.error("Error getting alarms: %s", exc)
             return []
@@ -430,6 +732,8 @@ class FirewallaApiClient:
             _LOGGER.debug("Retrieved a total of %s flows", len(processed_flows))
             return processed_flows
             
+        except FirewallaRateLimitError:
+            raise
         except Exception as exc:
             _LOGGER.warning("Error getting flows (endpoint may not be available): %s", exc)
             return []
