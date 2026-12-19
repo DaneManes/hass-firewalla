@@ -21,10 +21,10 @@ It has been tested on:
 
 ## Installation
 
-### HACS (Recommended)
+### Markeplace (Recommended)
 
-1. Make sure you have [HACS](https://hacs.xyz/) installed.
-2. Go to **HACS > Integrations**.
+1. Make sure you have Home Assistant Marketplace installed.
+2. Go to **Marketplace > Integrations**.
 3. Click the three dots in the top right corner and select **Custom repositories**.
 4. Add this repository URL: `https://github.com/DaneManes/hass-firewalla`
 5. Select **Integration** as the category and click **ADD**.
